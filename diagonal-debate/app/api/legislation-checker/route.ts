@@ -1,30 +1,19 @@
+import { GoogleGenerativeAI } from "@google/generative-ai"
 import { NextRequest, NextResponse } from "next/server"
 import { rateLimiter } from "@/lib/rateLimiter"
-import { GeminiError, extractJsonFromText, generateGeminiText } from "@/lib/gemini"
 
-interface LanguageToolMatch {
-  message: string;
-  offset: number;
-  length: number;
-  context: { text: string; offset: number; length: number } | string;
-  replacements: Array<{ value: string }>;
-  rule: { id: string; description: string; issueType?: string };
-}
+// IMPORTANT: Set up your API key as an environment variable
+// Create a .env.local file in your project root and add:
+// GEMINI_API_KEY="YOUR_API_KEY"
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || "")
 
-interface GeminiReviewPayload {
-  grammar?: unknown;
-  readability?: {
-    score?: unknown;
-    suggestions?: unknown;
-  };
-  aiSuggestions?: unknown;
-  overallScore?: unknown;
-  isSubmittable?: unknown;
-}
+// Helper to normalize whitespace and lowercase for case-insensitive checks
+const normalize = (str: string) => str.replace(/\s+/g, ' ').trim().toLowerCase();
 
 // Strict template compliance checks for Bill, Resolution, Amendment
 function checkTemplateErrors(type: string, body: string, title?: string): string[] {
   const errors: string[] = [];
+  const normBody = body.replace(/\s+/g, ' ').toUpperCase();
 
   // New: Block title in body (case-insensitive, but must be at least 8 chars)
   if (title && title.trim().length >= 8) {
@@ -56,7 +45,7 @@ function checkTemplateErrors(type: string, body: string, title?: string): string
     for (let i = 0; i < requiredSections.length; i++) {
       if (foundSections[i] !== requiredSections[i]) {
         // Check if a lower/mixed case version exists
-        const regexLoose = new RegExp(requiredSections[i].replace('.', '\\.'), 'i');
+        const regexLoose = new RegExp(requiredSections[i].replace('.', '\.'), 'i');
         const looseMatch = body.match(regexLoose);
         if (looseMatch) {
           errors.push(`Section header '${looseMatch[0]}' is not in the correct format. Use '${requiredSections[i]}' (all caps, with a period).`);
@@ -212,103 +201,33 @@ function checkTemplateErrors(type: string, body: string, title?: string): string
   return errors;
 }
 
-// Helper: Estimate syllable count for an English word
-function countSyllables(rawWord: string): number {
-  const word = rawWord.toLowerCase().replace(/[^a-z]/g, '');
-  if (!word) return 0;
-  if (word.length <= 3) return 1;
-
-  // Strip common silent endings
-  const cleaned = word
-    .replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, '')
-    .replace(/^y/, '');
-  const vowelGroups = cleaned.match(/[aeiouy]{1,2}/g);
-  return Math.max(1, vowelGroups ? vowelGroups.length : 1);
-}
-
-// Helper: Deterministic Flesch Reading Ease calculation & baseline suggestions
-function computeReadability(text: string): { score: number; suggestions: string[] } {
-  const normalizedLines = text
-    .split(/\r?\n/)
-    .map((line) =>
-      line
-        .trim()
-        .replace(/^SECTION\s+\d+[.:]\s*/i, '')
-        .replace(/^[A-Z]\.\s+/, '')
-        .replace(/^ARTICLE\s+--\s*/i, '')
-        .replace(/^(?:WHEREAS|FURTHER RESOLVED|RESOLVED),\s*/i, '')
-        .trim()
-    )
-    .filter(Boolean);
-
-  if (normalizedLines.length === 0) {
-    return {
-      score: 0,
-      suggestions: ['Add more legislative text so readability can be analyzed.'],
-    };
+// Helper: Split body into sections for grammar/spellcheck
+function splitIntoSections(type: string, body: string): { section: string, text: string }[] {
+  if (type === 'bill' || type === 'amendment') {
+    // Match SECTION X. or SECTION X:
+    const regex = /(SECTION \d+[.:])([\s\S]*?)(?=SECTION \d+[.:]|$)/g;
+    const sections = [];
+    let match;
+    while ((match = regex.exec(body)) !== null) {
+      sections.push({ section: match[1].trim(), text: match[2].trim() });
+    }
+    return sections;
+  } else if (type === 'resolution') {
+    // Split by WHEREAS, and RESOLVED, clauses
+    const regex = /(WHEREAS,|RESOLVED,|FURTHER RESOLVED,)([\s\S]*?)(?=WHEREAS,|RESOLVED,|FURTHER RESOLVED,|$)/g;
+    const sections = [];
+    let match;
+    while ((match = regex.exec(body)) !== null) {
+      sections.push({ section: match[1].trim(), text: match[2].trim() });
+    }
+    return sections;
   }
-
-  // Protect common abbreviations from splitting sentences
-  const joined = normalizedLines
-    .join('\n')
-    .replace(/\b(U\.S\.A|U\.S|Dr|Mr|Mrs|Ms|Inc|vs|e\.g|i\.e|No|Sec|Dept|Gov|Rep|Sen)\./gi, '$1');
-
-  const rawSentences = joined
-    .split(/(?:[.!?]+|\n+|;(?=\s*(?:now,\s*therefore|and\s+be\s+it|$)))/i)
-    .map((s) => s.trim())
-    .filter((s) => /[a-zA-Z]/.test(s));
-
-  const words = joined.match(/[a-zA-Z]+(?:'[a-zA-Z]+)?/g) || [];
-  if (words.length === 0) {
-    return {
-      score: 0,
-      suggestions: ['Add complete sentences so readability can be evaluated.'],
-    };
-  }
-
-  const sentenceCount = Math.max(1, rawSentences.length);
-  const totalSyllables = words.reduce((sum, w) => sum + countSyllables(w), 0);
-  const avgSentenceLength = words.length / sentenceCount;
-  const avgSyllablesPerWord = totalSyllables / words.length;
-
-  const rawFlesch =
-    206.835 - 1.015 * avgSentenceLength - 84.6 * avgSyllablesPerWord;
-  const score = Math.round(Math.max(0, Math.min(100, rawFlesch)));
-
-  const suggestions: string[] = [];
-  const longSentenceCount = rawSentences.filter(
-    (s) => (s.match(/[a-zA-Z]+(?:'[a-zA-Z]+)?/g) || []).length > 30
-  ).length;
-  const complexWordRatio =
-    words.filter((w) => countSyllables(w) >= 3).length / words.length;
-
-  if (avgSentenceLength > 24) {
-    suggestions.push(
-      `Your sentences average ${Math.round(avgSentenceLength)} words. Breaking long clauses into shorter sub-sections (A., B., C.) will make your legislation easier to follow in debate.`
-    );
-  }
-  if (longSentenceCount > 0) {
-    suggestions.push(
-      `${longSentenceCount} ${longSentenceCount === 1 ? 'sentence exceeds' : 'sentences exceed'} 30 words—consider splitting dense provisions so speakers can cite them cleanly.`
-    );
-  }
-  if (complexWordRatio > 0.22) {
-    suggestions.push(
-      `About ${Math.round(complexWordRatio * 100)}% of your words are 3+ syllables. Where possible, use plain, direct legislative phrasing without sacrificing precision.`
-    );
-  }
-  if (suggestions.length === 0) {
-    suggestions.push(
-      `Average sentence length is ${Math.round(avgSentenceLength)} words with clear wording—well-paced for Congressional Debate delivery.`
-    );
-  }
-
-  return { score, suggestions };
+  return [{ section: 'Body', text: body }];
 }
 
 // Helper: Call LanguageTool API for spelling/grammar
 // Only check spelling by disabling all non-spelling rules
-async function checkSpellingOnly(text: string): Promise<LanguageToolMatch[]> {
+async function checkSpellingOnly(text: string): Promise<any[]> {
   // Only disable categories unrelated to spelling; leave TYPOS enabled
   const params = new URLSearchParams();
   params.append('text', text);
@@ -327,7 +246,7 @@ async function checkSpellingOnly(text: string): Promise<LanguageToolMatch[]> {
 }
 
 // Helper: Call LanguageTool API for full grammar check (all rules enabled)
-async function checkGrammarFull(text: string): Promise<LanguageToolMatch[]> {
+async function checkGrammarFull(text: string): Promise<any[]> {
   const params = new URLSearchParams();
   params.append('text', text);
   params.append('language', 'en-US');
@@ -366,7 +285,7 @@ export async function POST(req: NextRequest) {
     const templateErrors = checkTemplateErrors(type, text, title)
 
     // Spelling check (strict spelling only)
-    let spellingMatches: LanguageToolMatch[] = [];
+    let spellingMatches = [];
     try {
       spellingMatches = await checkSpellingOnly(text);
     } catch (err) {
@@ -460,58 +379,54 @@ export async function POST(req: NextRequest) {
       });
     }
     // Full grammar check (all rules enabled)
-    const spellingSpanKeys = new Set(
-      grammarSpellingErrors.map((e) => `${e.offset}:${e.length}`)
-    );
-    let grammarErrors: Array<{
-      section: string;
-      message: string;
-      offset: number;
-      length: number;
-      context: LanguageToolMatch['context'];
-      replacements: LanguageToolMatch['replacements'];
-      rule: LanguageToolMatch['rule'];
-      type?: string;
-    }> = [];
+    let grammarErrors: any[] = [];
     try {
       const grammarMatches = await checkGrammarFull(text);
-      grammarErrors = grammarMatches
-        .filter((match) => {
-          // Skip duplicates already reported in spelling errors
-          if (spellingSpanKeys.has(`${match.offset}:${match.length}`)) {
-            return false;
-          }
-          // Apply same acronym filter to grammar check
-          const flaggedWord = text.substring(match.offset, match.offset + match.length);
-          return !allowedAcronyms.includes(flaggedWord.toUpperCase());
-        })
-        .map((match) => ({
-          section: 'Body',
-          message: match.message,
-          offset: match.offset,
-          length: match.length,
-          context: match.context,
-          replacements: match.replacements,
-          rule: match.rule,
-          type: match.rule.issueType,
-        }));
+      grammarErrors = grammarMatches.filter(match => {
+        // Apply same acronym filter to grammar check
+        const flaggedWord = text.substring(match.offset, match.offset + match.length);
+        return !allowedAcronyms.includes(flaggedWord.toUpperCase());
+      }).map(match => ({
+        section: 'Body',
+        message: match.message,
+        offset: match.offset,
+        length: match.length,
+        context: match.context,
+        replacements: match.replacements,
+        rule: match.rule,
+        type: match.rule.issueType
+      }));
     } catch (err) {
       console.error('[API] LanguageTool grammar error:', err);
     }
 
-    // Deterministic Flesch Reading Ease baseline (works even if AI is unavailable or template has issues)
-    const baselineReadability = computeReadability(text);
+    // If there are any template or spelling errors, skip Gemini/AI review and readability
+    if (templateErrors.length > 0 || grammarSpellingErrors.length > 0) {
+      const feedback = {
+        templateErrors,
+        grammarSpellingErrors,
+        grammar: grammarErrors,
+        readability: { score: 0, suggestions: [] },
+        aiSuggestions: [],
+        isSubmittable: false,
+        overallScore: 0,
+        grammarSpellingRateLimited: false,
+        aiReviewError: null,
+      };
+      return NextResponse.json(feedback);
+    }
 
-    // Gemini API call (runs even if template/spelling errors exist so students still get Readability & AI Tips)
+    // Gemini API call
+    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" })
     const prompt = `
       You are an expert debate coach specializing in high school Congressional Debate.
-      Your task is to review a piece of legislation (${type}, category: ${category}, title: "${title}") and provide feedback in four specific categories: Grammar, Readability, AI Suggestions, and an Overall Score using a detailed rubric.
+      Your task is to review a piece of legislation and provide feedback in four specific categories: Grammar, Readability, AI Suggestions, and an Overall Score using a detailed rubric.
       The legislation text is provided below.
 
       IMPORTANT GUIDELINES:
       - Legislation is never going to be perfect - be reasonable and constructive
       - Do NOT mark names (people, places, organizations) as grammar errors
-      - Allow submission when the overall quality score is above 75
+      - Allow submission when the overall quality score is above 80
       - Focus on structural issues and clarity, not minor formatting preferences
       - Be encouraging while still providing helpful feedback
 
@@ -522,7 +437,7 @@ export async function POST(req: NextRequest) {
 
       **Legislation Evaluation Rubric (Grammar Now Explicitly Weighted)**
 
-      Score each bill, resolution, or amendment from 0 to 100. A score of 80 or higher means the draft is *complete and fully functional*; anything below 80 needs revision before debate. Judge five core dimensions—**structure/completeness, clarity of purpose, professional tone, detail/realism, and grammar**—with grammar now treated as a stand-alone factor that can raise or lower a piece within any band. Use the 1's digit (e.g., 83 vs. 84) to capture your gut sense of polish or shakiness inside a band.
+      Score each bill, resolution, or amendment from 0 to 100. A score of 80 or higher means the draft is *complete and fully functional*; anything below 80 is too incomplete or flawed for debate without significant revision. Judge five core dimensions—**structure/completeness, clarity of purpose, professional tone, detail/realism, and grammar**—with grammar now treated as a stand-alone factor that can raise or lower a piece within any band. Use the 1's digit (e.g., 83 vs. 84) to capture your gut sense of polish or shakiness inside a band.
 
       **95–100 (Elite)**
       Reads like a finished congressional submission. Structure is flawless, argument flow is smooth, all key terms are defined, and enforcement/implementation details are specific and realistic. Grammar and mechanics are virtually perfect—no dangling modifiers, tense shifts, or punctuation slip-ups. A 100 is reserved for the rare draft that feels publish-ready.
@@ -555,10 +470,10 @@ export async function POST(req: NextRequest) {
 
       Please provide your feedback in a structured JSON format. The output MUST be a valid JSON object with the following keys: "grammar", "readability", "aiSuggestions", "overallScore", and "isSubmittable".
       - "grammar": An array of strings, where each string is a specific grammar, spelling, or punctuation suggestion. Be thorough and catch ALL grammar issues including: articles ("a" vs "an"), subject-verb agreement, tense consistency, pronoun agreement, parallel structure, comma usage, capitalization of defined terms, run-on sentences, sentence fragments, and any other grammar conventions that would make legislation look unprofessional. DO NOT flag names (people, places, organizations) as errors. If there are no significant errors, return an empty array.
-      - "readability": An object with two keys: "score" (a Flesch Reading Ease score from 0 to 100, where 100 is most readable) and "suggestions" (an array of 2-4 specific, actionable strings advising how to improve clarity, conciseness, and oral readability for debate).
-      - "aiSuggestions": An array of 2-5 strings containing higher-level debate coaching feedback. Focus on strengthening the argument, clarifying definitions/enforcement/funding, anticipating opposition attacks, or praising strong provisions. Always include at least 2 constructive or encouraging tips.
+      - "readability": An object with two keys: "score" (a Flesch Reading Ease score from 0 to 100, where 100 is most readable) and "suggestions" (an array of strings with specific advice to improve clarity and readability). Calculate the Flesch Reading Ease score using the formula: 206.835 - (1.015 × average sentence length) - (84.6 × average syllables per word).
+      - "aiSuggestions": An array of strings containing higher-level feedback. Focus on improving the argument's strength, identifying logical fallacies, suggesting better evidence, or pointing out structural weaknesses. If the legislation is well-written and effective, this array should contain positive reinforcement and praise for its strengths.
       - "overallScore": A number from 0 to 100 based on the detailed rubric above. This should reflect the overall quality considering structure/completeness, clarity of purpose, professional tone, detail/realism, and grammar.
-      - "isSubmittable": A boolean value. Set to true if the overallScore is above 75, indicating the legislation is complete and functional for debate.
+      - "isSubmittable": A boolean value. Set to true if the overallScore is 80 or higher, indicating the legislation is complete and fully functional for debate.
 
       Example of a reasonable response format:
       {
@@ -566,12 +481,12 @@ export async function POST(req: NextRequest) {
         "readability": {
           "score": 65,
           "suggestions": [
-            "Consider breaking down complex sentences in Section 2 for better clarity."
+            "Consider breaking down complex sentences in paragraph 2 for better clarity."
           ]
         },
         "aiSuggestions": [
           "Section 2 is present but could be more specific about implementation details.",
-          "A sunset clause or clear funding cap could make the legislation more resilient against opposition attacks."
+          "A sunset clause could make the legislation more palatable to opponents."
         ],
         "overallScore": 87,
         "isSubmittable": true
@@ -579,62 +494,37 @@ export async function POST(req: NextRequest) {
 
       Now, analyze the provided legislation text and return only the JSON object.
     `
-
-    let aiFeedback: GeminiReviewPayload | null = null;
-    let geminiError: string | null = null;
+    let aiResponseText = '';
+    let aiFeedback = null;
+    let geminiError = null;
     try {
-      const { text: aiResponseText } = await generateGeminiText(prompt, { json: true });
-      aiFeedback = extractJsonFromText<GeminiReviewPayload>(aiResponseText);
+      const result = await model.generateContent(prompt)
+      const response = await result.response
+      aiResponseText = await response.text()
+      // Clean the response to ensure it's valid JSON
+      const cleanedJsonText = aiResponseText.replace(/^```json\s*|```\s*$/g, "")
+      aiFeedback = JSON.parse(cleanedJsonText)
     } catch (err) {
-      if (err instanceof GeminiError) {
-        geminiError = err.userMessage;
+      geminiError = err;
+      // Check for overload/503
+      const errMsg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+      if (errMsg.includes('503') || errMsg.includes('overloaded')) {
+        geminiError = 'AI review service is temporarily overloaded. Please try again in a few minutes.';
       } else {
-        const errMsg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-        if (errMsg.includes('503') || errMsg.includes('overloaded')) {
-          geminiError = 'AI review service is temporarily overloaded. Please try again in a few minutes.';
-        } else {
-          geminiError = 'AI review service is temporarily unavailable.';
-        }
+        geminiError = 'AI review service is temporarily unavailable.';
       }
       console.error('[API] Gemini API or JSON parse error:', err);
     }
-
-    const toStringArray = (val: unknown): string[] =>
-      Array.isArray(val)
-        ? val
-            .map((item) => (typeof item === 'string' ? item.trim() : ''))
-            .filter(Boolean)
-        : [];
-
-    const aiGrammar = toStringArray(aiFeedback?.grammar);
-    const aiReadabilitySuggestions = toStringArray(aiFeedback?.readability?.suggestions);
-    const aiSuggestions = toStringArray(aiFeedback?.aiSuggestions);
-    const rawOverallScore =
-      typeof aiFeedback?.overallScore === 'number' && Number.isFinite(aiFeedback.overallScore)
-        ? Math.round(Math.max(0, Math.min(100, aiFeedback.overallScore)))
-        : 0;
-
-    const finalReadability = {
-      score: baselineReadability.score,
-      suggestions:
-        aiReadabilitySuggestions.length > 0
-          ? aiReadabilitySuggestions
-          : baselineReadability.suggestions,
-    };
-
-    const hasBlockingErrors =
-      templateErrors.length > 0 || grammarSpellingErrors.length > 0;
 
     // Combine rule-based errors with AI feedback
     const finalFeedback = {
       templateErrors,
       grammarSpellingErrors,
       grammar: grammarErrors,
-      aiGrammar,
-      readability: finalReadability,
-      aiSuggestions,
-      isSubmittable: !hasBlockingErrors && !geminiError && rawOverallScore > 75,
-      overallScore: rawOverallScore,
+      readability: aiFeedback?.readability || { score: 0, suggestions: [] },
+      aiSuggestions: aiFeedback?.aiSuggestions || [],
+      isSubmittable: aiFeedback?.isSubmittable || false, // isSubmittable: only if no template errors and no spelling errors
+      overallScore: aiFeedback?.overallScore || 0,
       grammarSpellingRateLimited: false,
       aiReviewError: geminiError,
     }

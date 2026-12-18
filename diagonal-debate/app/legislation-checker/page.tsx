@@ -30,11 +30,11 @@ import { ScrollAnimation } from "@/components/scroll-animation"
 
 type GrammarSpellingError = {
   message: string
-  context: string | { text: string; offset: number; length: number }
+  context: string
   offset: number
   length: number
-  replacements: Array<string | { value: string }>
-  rule: string | { id?: string; description?: string }
+  replacements: string[]
+  rule: string
 }
 
 const legislationTypes = [
@@ -98,24 +98,21 @@ export default function LegislationCheckerPage() {
   const [feedback, setFeedback] = useState<{
     templateErrors: string[]
     grammarSpellingErrors: GrammarSpellingError[]
-    grammar: GrammarSpellingError[]
-    aiGrammar?: string[]
+    grammar: string[]
     readability: { score: number; suggestions: string[] }
     aiSuggestions: string[]
     isSubmittable: boolean
     grammarSpellingRateLimited: boolean
     overallScore?: number
-    aiReviewError?: string | null
+    aiReviewError?: string
   }>({
     templateErrors: [],
     grammarSpellingErrors: [],
     grammar: [],
-    aiGrammar: [],
     readability: { score: 0, suggestions: [] },
     aiSuggestions: [],
     isSubmittable: false,
     grammarSpellingRateLimited: false,
-    aiReviewError: null,
   })
   const [userFirstName, setUserFirstName] = useState<string>("")
   const [userFullName, setUserFullName] = useState<string>("")
@@ -410,12 +407,7 @@ export default function LegislationCheckerPage() {
         throw new Error('Invalid response from server')
       }
       setFeedback(data)
-      if (data.aiReviewError) {
-        toast.error("AI Review Issue", {
-          description: data.aiReviewError,
-          duration: 6000,
-        })
-      } else if (data.isSubmittable && data.templateErrors.length === 0) {
+      if (data.isSubmittable && data.templateErrors.length === 0) {
         toast.success("Excellent Work!", {
           description: "Your legislation meets all requirements and is ready for submission.",
           duration: 5000,
@@ -563,12 +555,10 @@ export default function LegislationCheckerPage() {
           templateErrors: [],
           grammarSpellingErrors: [],
           grammar: [],
-          aiGrammar: [],
           readability: { score: 0, suggestions: [] },
           aiSuggestions: [],
           isSubmittable: false,
           grammarSpellingRateLimited: false,
-          aiReviewError: null,
         })
         console.log('Form reset completed')
       }, 1000)
@@ -876,7 +866,7 @@ export default function LegislationCheckerPage() {
                       <Button
                         onClick={handleReview}
                         variant="primary"
-                        disabled={!isFormComplete || isLoading || (isReviewed && !feedback.aiReviewError) || !isAuthenticated}
+                        disabled={!isFormComplete || isLoading || isReviewed || !isAuthenticated}
                         className={`w-full ${!isAuthenticated ? 'bg-gray-300 text-gray-500 cursor-not-allowed border-gray-200 hover:bg-gray-300 hover:text-gray-500' : ''}`}
                         title={!isAuthenticated ? 'You must be logged in to review your legislation.' : undefined}
                         tabIndex={!isAuthenticated ? -1 : 0}
@@ -888,7 +878,7 @@ export default function LegislationCheckerPage() {
                         ) : (
                           <div className="flex items-center space-x-2">
                             <Zap className="w-5 h-5" />
-                            <span>{isReviewed && feedback.aiReviewError ? "Retry AI Review" : "Review My Legislation"}</span>
+                            <span>Review My Legislation</span>
                           </div>
                         )}
                       </Button>
@@ -1029,118 +1019,46 @@ export default function LegislationCheckerPage() {
 
                         <TabsContent value="grammarSpelling">
                           <div className="space-y-4">
-                            {feedback.grammarSpellingErrors.length > 0 ||
-                            (Array.isArray(feedback.grammar) && feedback.grammar.length > 0) ||
-                            (Array.isArray(feedback.aiGrammar) && feedback.aiGrammar.length > 0) ? (
-                              <div className="space-y-4">
-                                {feedback.grammarSpellingErrors.length > 0 && (
-                                  <div className="space-y-3">
-                                    <div className="flex items-center space-x-2">
-                                      <AlertCircle className="w-5 h-5 text-red-600" />
-                                      <h4 className="font-semibold text-gray-900">Spelling Errors (Required to Fix)</h4>
-                                      <Badge className="bg-red-100 text-red-800">{feedback.grammarSpellingErrors.length}</Badge>
-                                    </div>
-                                    {feedback.grammarSpellingErrors.map((err, idx) => (
-                                      <div
-                                        key={`spelling-${idx}`}
-                                        className="p-4 border rounded-lg bg-red-50 border-red-200 hover:shadow-sm transition-shadow"
-                                      >
-                                        <div className="font-semibold text-red-800 mb-2">{err.message}</div>
-                                        {err.context && (
-                                          typeof err.context === 'object' && err.context !== null && 'text' in err.context ? (
-                                            (() => {
-                                              const ctx = err.context as { text: string; offset: number; length: number };
-                                              return (
-                                                <div className="text-sm text-gray-800">
-                                                  ...{ctx.text.substring(0, ctx.offset)}
-                                                  <span className="font-semibold underline text-red-700">{ctx.text.substring(ctx.offset, ctx.offset + ctx.length)}</span>
-                                                  {ctx.text.substring(ctx.offset + ctx.length)}...
-                                                </div>
-                                              );
-                                            })()
-                                          ) : (
-                                            <div className="text-sm text-gray-800">
-                                              ...{String(err.context).substring(0, err.offset)}
-                                              <span className="font-semibold underline text-red-700">{String(err.context).substring(err.offset, err.offset + err.length)}</span>
-                                              {String(err.context).substring(err.offset + err.length)}...
+                            {feedback.grammarSpellingErrors.length > 0 ? (
+                              <div className="space-y-3">
+                                {feedback.grammarSpellingErrors.map((err, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="p-4 border rounded-lg bg-red-50 border-red-200 hover:shadow-sm transition-shadow"
+                                  >
+                                    <div className="font-semibold text-red-800 mb-2">{err.message}</div>
+                                    {err.context && (
+                                      typeof err.context === 'object' && err.context !== null && 'text' in err.context ? (
+                                        (() => { const ctx = err.context as { text: string; offset: number; length: number };
+                                          return (
+                                            <div>
+                                              ...{ctx.text.substring(0, ctx.offset)}
+                                              <span>{ctx.text.substring(ctx.offset, ctx.offset + ctx.length)}</span>
+                                              ...{ctx.text.substring(ctx.offset + ctx.length)}
                                             </div>
-                                          )
-                                        )}
-                                        {err.replacements && err.replacements.length > 0 && (
-                                          <div className="text-xs text-gray-700 mt-1">
-                                            <strong>Suggestions:</strong>{' '}
-                                            {err.replacements
-                                              .slice(0, 5)
-                                              .map((r) => (typeof r === 'string' ? r : r.value))
-                                              .join(', ')}
-                                          </div>
-                                        )}
-                                        {err.rule && (
-                                          <div className="text-xs text-gray-500">
-                                            <strong>Rule:</strong>{' '}
-                                            {typeof err.rule === 'object' && err.rule !== null
-                                              ? err.rule.description || err.rule.id || JSON.stringify(err.rule)
-                                              : String(err.rule)}
-                                          </div>
-                                        )}
+                                          );
+                                        })()
+                                      ) : (
+                                        <div>
+                                          ...{err.context.substring(0, err.offset)}
+                                          <span>{err.context.substring(err.offset, err.offset + err.length)}</span>
+                                          ...{err.context.substring(err.offset + err.length)}
+                                        </div>
+                                      )
+                                    )}
+                                    {/* Suggestions for spelling/grammar corrections */}
+                                    {err.replacements && err.replacements.length > 0 && (
+                                      <div className="text-xs text-gray-700 mt-1">
+                                        <strong>Suggestions:</strong> {err.replacements.map((r: any) => r.value).join(', ')}
                                       </div>
-                                    ))}
-                                  </div>
-                                )}
-
-                                {Array.isArray(feedback.grammar) && feedback.grammar.length > 0 && (
-                                  <div className="space-y-3">
-                                    <div className="flex items-center space-x-2">
-                                      <AlertCircle className="w-5 h-5 text-amber-600" />
-                                      <h4 className="font-semibold text-gray-900">Grammar &amp; Mechanics</h4>
-                                      <Badge className="bg-amber-100 text-amber-800">{feedback.grammar.length}</Badge>
-                                    </div>
-                                    {feedback.grammar.map((err, idx) => (
-                                      <div
-                                        key={`grammar-${idx}`}
-                                        className="p-4 border rounded-lg bg-amber-50 border-amber-200 hover:shadow-sm transition-shadow"
-                                      >
-                                        <div className="font-semibold text-amber-900 mb-2">{err.message}</div>
-                                        {err.context && typeof err.context === 'object' && 'text' in err.context && (
-                                          <div className="text-sm text-gray-800">
-                                            ...{err.context.text.substring(0, err.context.offset)}
-                                            <span className="font-semibold underline text-amber-800">
-                                              {err.context.text.substring(err.context.offset, err.context.offset + err.context.length)}
-                                            </span>
-                                            {err.context.text.substring(err.context.offset + err.context.length)}...
-                                          </div>
-                                        )}
-                                        {err.replacements && err.replacements.length > 0 && (
-                                          <div className="text-xs text-gray-700 mt-1">
-                                            <strong>Suggestions:</strong>{' '}
-                                            {err.replacements
-                                              .slice(0, 5)
-                                              .map((r) => (typeof r === 'string' ? r : r.value))
-                                              .join(', ')}
-                                          </div>
-                                        )}
+                                    )}
+                                    {err.rule && (
+                                      <div className="text-xs text-gray-500">
+                                        <strong>Rule:</strong> {typeof err.rule === 'object' && err.rule !== null ? ((err.rule as any)?.id || (err.rule as any)?.description || JSON.stringify(err.rule)) : String(err.rule)}
                                       </div>
-                                    ))}
+                                    )}
                                   </div>
-                                )}
-
-                                {Array.isArray(feedback.aiGrammar) && feedback.aiGrammar.length > 0 && (
-                                  <div className="space-y-3">
-                                    <div className="flex items-center space-x-2">
-                                      <Sparkles className="w-5 h-5 text-purple-600" />
-                                      <h4 className="font-semibold text-gray-900">AI Grammar Notes</h4>
-                                      <Badge className="bg-purple-100 text-purple-800">{feedback.aiGrammar.length}</Badge>
-                                    </div>
-                                    {feedback.aiGrammar.map((note, idx) => (
-                                      <div
-                                        key={`ai-grammar-${idx}`}
-                                        className="p-4 border rounded-lg bg-purple-50 border-purple-200 text-purple-900 hover:shadow-sm transition-shadow"
-                                      >
-                                        <p className="text-sm leading-relaxed">{note}</p>
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
+                                ))}
                               </div>
                             ) : (
                               <div className="flex flex-col items-center justify-center text-center p-8 border-2 border-dashed border-green-200 rounded-xl bg-green-50">
@@ -1155,9 +1073,9 @@ export default function LegislationCheckerPage() {
                         <TabsContent value="readability">
                           <div className="space-y-4">
                             <div className="flex items-center space-x-3">
-                              <BookOpen className={`w-6 h-6 ${feedback.readability.score >= 60 ? 'text-green-600' : 'text-red-600'}`} />
+                              <BookOpen className={`w-6 h-6 ${feedback.readability.score > 60 ? 'text-green-600' : 'text-red-600'}`} />
                               <h3 className="font-semibold text-gray-900 text-lg">Readability Analysis</h3>
-                              <Badge className={`${feedback.readability.score >= 60 ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'} px-3 py-1 text-sm font-medium`}>
+                              <Badge className={`${feedback.readability.score > 60 ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'} px-3 py-1 text-sm font-medium`}>
                                 Score: {feedback.readability.score}/100
                               </Badge>
                             </div>
@@ -1165,33 +1083,33 @@ export default function LegislationCheckerPage() {
                             <div className="w-full my-2">
                               <div className="relative h-4 rounded-full overflow-hidden bg-gray-200">
                                 <div
-                                  className={`absolute left-0 top-0 h-4 rounded-full transition-all duration-500 ${feedback.readability.score >= 60 ? 'bg-green-400' : 'bg-red-400'}`}
+                                  className={`absolute left-0 top-0 h-4 rounded-full transition-all duration-500 ${feedback.readability.score > 60 ? 'bg-green-400' : 'bg-red-400'}`}
                                   style={{ width: `${Math.max(0, Math.min(100, feedback.readability.score))}%` }}
                                 />
                               </div>
                             </div>
-                            {feedback.aiReviewError && (
-                              <div className="flex items-start gap-2 border border-amber-300 bg-amber-50 text-amber-800 rounded-lg px-4 py-3 text-sm">
-                                <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
-                                <span>Showing built-in Flesch readability analysis while AI coaching is unavailable.</span>
+                            {(feedback.templateErrors.length > 0 || feedback.grammarSpellingErrors.length > 0) && feedback.readability.score === 0 && feedback.readability.suggestions.length === 0 ? (
+                              <div className="flex flex-col items-center justify-center text-center p-8 border-2 border-dashed border-red-200 rounded-xl bg-red-50">
+                                <AlertCircle className="w-16 h-16 text-red-500 mb-3" />
+                                <p className="text-lg font-semibold text-red-700 mb-1">Readability analysis unavailable</p>
+                                <p className="text-sm text-red-600">Please fix all template and grammar/spelling errors to enable readability feedback.</p>
                               </div>
-                            )}
-                            {feedback.readability.suggestions.length > 0 ? (
+                            ) : feedback.readability.suggestions.length > 0 ? (
                               <div className={`space-y-3`}>
                                 {feedback.readability.suggestions.map((suggestion, index) => (
                                   <div
                                     key={index}
-                                    className={`p-4 border rounded-lg hover:shadow-sm transition-shadow ${feedback.readability.score >= 60 ? 'bg-green-50 border-green-200 text-green-800' : 'bg-red-50 border-red-200 text-red-800'}`}
+                                    className={`p-4 border rounded-lg hover:shadow-sm transition-shadow ${feedback.readability.score > 60 ? 'bg-green-50 border-green-200 text-green-800' : 'bg-red-50 border-red-200 text-red-800'}`}
                                   >
                                     <p className="text-sm leading-relaxed">{suggestion}</p>
                                   </div>
                                 ))}
                               </div>
                             ) : (
-                              <div className={`flex flex-col items-center justify-center text-center p-8 border-2 border-dashed rounded-xl ${feedback.readability.score >= 60 ? 'border-green-200 bg-green-50' : 'border-red-200 bg-red-50'}`}>
-                                <CheckCircle2 className={`w-16 h-16 mb-3 ${feedback.readability.score >= 60 ? 'text-green-500' : 'text-red-500'}`} />
-                                <p className={`text-lg font-semibold mb-1 ${feedback.readability.score >= 60 ? 'text-green-700' : 'text-red-700'}`}>{feedback.readability.score >= 60 ? 'Excellent Readability!' : 'Needs Improvement'}</p>
-                                <p className={`text-sm ${feedback.readability.score >= 60 ? 'text-green-600' : 'text-red-600'}`}>{feedback.readability.score >= 60 ? 'Your text is clear and easy to understand.' : 'Your text is difficult to read. Try simplifying your language and sentence structure.'}</p>
+                              <div className={`flex flex-col items-center justify-center text-center p-8 border-2 border-dashed rounded-xl ${feedback.readability.score > 60 ? 'border-green-200 bg-green-50' : 'border-red-200 bg-red-50'}`}> 
+                                <CheckCircle2 className={`w-16 h-16 mb-3 ${feedback.readability.score > 60 ? 'text-green-500' : 'text-red-500'}`} />
+                                <p className={`text-lg font-semibold mb-1 ${feedback.readability.score > 60 ? 'text-green-700' : 'text-red-700'}`}>{feedback.readability.score > 60 ? 'Excellent Readability!' : 'Needs Improvement'}</p>
+                                <p className={`text-sm ${feedback.readability.score > 60 ? 'text-green-600' : 'text-red-600'}`}>{feedback.readability.score > 60 ? 'Your text is clear and easy to understand.' : 'Your text is difficult to read. Try simplifying your language and sentence structure.'}</p>
                               </div>
                             )}
                           </div>
@@ -1206,11 +1124,11 @@ export default function LegislationCheckerPage() {
                                 {feedback.aiSuggestions.length}
                               </Badge>
                             </div>
-                            {/* Show AI review error if present */}
+                            {/* Show AI review error if present, as a purple error/info box */}
                             {feedback.aiReviewError && (
-                              <div className="flex items-start gap-2 border border-red-300 bg-red-50 text-red-800 rounded-lg px-4 py-3 mb-2">
-                                <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
-                                <span className="text-sm">{feedback.aiReviewError}</span>
+                              <div className="flex items-center gap-2 border border-purple-300 bg-purple-50 text-purple-700 rounded-lg px-4 py-3 mb-2">
+                                <Sparkles className="w-5 h-5 text-purple-600" />
+                                <span>{feedback.aiReviewError}</span>
                               </div>
                             )}
                             {/* Render AI suggestions or the purple 'no issues' box */}

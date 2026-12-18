@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
+import { GoogleGenerativeAI } from "@google/generative-ai"
 import { rateLimiter } from "@/lib/rateLimiter"
-import { GeminiError, extractJsonFromText, generateGeminiText } from "@/lib/gemini"
+
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || "")
 
 export async function POST(req: NextRequest) {
   const ip = req.headers.get('x-forwarded-for') || 'unknown';
@@ -88,18 +90,34 @@ export async function POST(req: NextRequest) {
 </task_overview>
 `
 
-    const { text } = await generateGeminiText(prompt, { json: true })
+    const model = genAI.getGenerativeModel({ model: "gemini-2.0-flash-lite" })
+    const result = await model.generateContent(prompt)
+    const response = await result.response
+    const text = await response.text()
 
-    let contentions: unknown[] = []
+
+    let contentions: any = []
     let fallback = false
-    let extractionError: unknown = null
+    let extractionError = null
+
+    // Try to extract JSON from code block if present
+    let jsonText = text
+    const codeBlockMatch = text.match(/```json\s*([\s\S]*?)```/i)
+    if (codeBlockMatch) {
+      jsonText = codeBlockMatch[1].trim()
+    } else {
+      // Try <answer>...</answer> extraction as before
+      const answerMatch = text.match(/<answer>([\s\S]*?)<\/answer>/)
+      if (answerMatch) {
+        jsonText = answerMatch[1].trim()
+      }
+    }
 
     try {
-      const parsed = extractJsonFromText<unknown>(text)
-      if (!Array.isArray(parsed) || typeof parsed[0] !== 'object') {
+      contentions = JSON.parse(jsonText)
+      if (!Array.isArray(contentions) || typeof contentions[0] !== 'object') {
         throw new Error('Extracted JSON is not an array of objects')
       }
-      contentions = parsed
     } catch (err) {
       extractionError = err
       // fallback: split by lines or numbers
@@ -126,14 +144,8 @@ export async function POST(req: NextRequest) {
         raw: text,
       })
     }
-  } catch (error: unknown) {
+  } catch (error: any) {
     console.error("Error generating AI contentions:", error)
-    const message =
-      error instanceof GeminiError
-        ? error.userMessage
-        : error instanceof Error
-          ? error.message
-          : "Failed to generate contentions"
-    return NextResponse.json({ error: message }, { status: 500 })
+    return NextResponse.json({ error: error?.message || "Failed to generate contentions" }, { status: 500 })
   }
 }
